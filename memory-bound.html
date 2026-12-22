@@ -1,0 +1,250 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Memory-bound code</title>
+<meta name="description" content="Why many slow programs are waiting on memory rather than the CPU, by Aneesh Bansal.">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Hanken+Grotesk:wght@400;600&family=Martian+Mono:wdth,wght@75..100,400..700&display=swap">
+<style>
+:root{color-scheme:dark;--bg:#12282e;--deep:#0b1c21;--line:#2c484f;--ink:#edf1ea;--soft:#adc0bf;--hot:#ff8166;--p1:#ff8166;--p2:#92cbe8;--p3:#f1e4bd;--p4:#58b3a4}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:16px;scroll-behavior:smooth}
+body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.55 "Hanken Grotesk",system-ui,sans-serif;overflow-x:clip}
+h1,h2,h3,.m{font-family:"Martian Mono",ui-monospace,Consolas,monospace;font-stretch:75%}
+h1,h2,h3{font-weight:600;line-height:1.12;margin:0;text-wrap:balance}
+h1{font-size:clamp(34px,6vw,52px);letter-spacing:-.03em}h2{font-size:clamp(26px,4vw,36px);letter-spacing:-.02em}h3{font-size:19px}
+p{margin:0;max-width:66ch}a{color:inherit;text-underline-offset:4px;text-decoration-color:var(--hot);text-decoration-thickness:2px}a:hover{color:var(--hot)}
+:focus-visible{outline:3px solid var(--hot);outline-offset:3px}
+.band{padding:clamp(44px,6vw,84px) max(5vw,16px)}.in{max-width:1240px;margin:auto}
+.soft{color:var(--soft)}.m{font-size:14px}
+@media (prefers-reduced-motion:reduce){html{scroll-behavior:auto}*,*::before,*::after{animation:none!important;transition:none!important}}
+
+main{max-width:760px;margin:auto}main h1{margin:18px 0 28px}main h2{font-size:26px;margin:44px 0 14px}
+main p,main ul,main ol{margin:0 0 16px}main hr{display:none}main li{margin-bottom:4px}
+.scroll,pre{overflow-x:auto;margin:0 0 20px}pre{background:var(--deep);padding:18px;font-size:14px}
+code{font-family:"Martian Mono",monospace;font-size:.86em}
+table{border-collapse:collapse;width:100%}th,td{text-align:left;padding:10px 16px 10px 0;border-bottom:1px solid var(--line);vertical-align:top}
+.back{display:inline-flex;align-items:center;min-height:44px}
+</style></head><body><main class="band"><a class="back" href="index.html">Aneesh Bansal</a>
+<h1>Most “Slow Code” Is Memory-Bound, Not CPU-Bound</h1>
+<p>When we talk about performance, we usually think about instructions.</p>
+<p>You optimize algorithms.<br />
+You reduce operations.<br />
+You add threads.</p>
+<p>But very often, performance isn’t about <em>doing more work</em>.</p>
+<p>It’s about <strong>waiting</strong>.</p>
+<p>When code runs slowly, the instinct is predictable:
+optimize the algorithm, reduce instructions, add threads.</p>
+<p>And yet — in many real-world systems — the CPU is often idle.</p>
+<p>Not because it’s weak.<br />
+But because it’s waiting for data.</p>
+<p>This post explains why many performance problems are <strong>memory-bound</strong>, not CPU-bound — and why traditional optimizations often don’t move the needle.</p>
+<hr />
+<h2>1. The Modern CPU Reality</h2>
+<p>Modern CPUs are absurdly fast at computation.</p>
+<p>Here’s a rough sense of how long different operations take:</p>
+<div class="scroll"><table>
+<thead>
+<tr>
+<th>Operation</th>
+<th>Approx. latency</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>L1 cache access</td>
+<td>~1 cycle</td>
+</tr>
+<tr>
+<td>L2 cache access</td>
+<td>~4–12 cycles</td>
+</tr>
+<tr>
+<td>L3 cache access</td>
+<td>~30–50 cycles</td>
+</tr>
+<tr>
+<td>Main memory (DRAM)</td>
+<td>200–400 cycles</td>
+</tr>
+<tr>
+<td>Simple integer add</td>
+<td>1 cycle</td>
+</tr>
+</tbody>
+</table></div>
+<p>If data is not already in cache, the CPU stalls — wasting hundreds of cycles.</p>
+<p>During that time:</p>
+<ul>
+<li>Execution units sit idle  </li>
+<li>Pipelines drain  </li>
+<li>Speculation fails to help  </li>
+</ul>
+<p>The bottleneck is not math.<br />
+It’s <strong>data movement</strong>.</p>
+<hr />
+<h2>2. CPU-Bound vs Memory-Bound (The Key Distinction)</h2>
+<p>This distinction is critical, and it completely changes how you optimize.</p>
+<div class="scroll"><table>
+<thead>
+<tr>
+<th>CPU-Bound</th>
+<th>Memory-Bound</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Limited by instruction throughput</td>
+<td>Limited by memory latency or bandwidth</td>
+</tr>
+<tr>
+<td>Faster CPU helps</td>
+<td>Faster CPU barely helps</td>
+</tr>
+<tr>
+<td>Optimizing algorithms helps</td>
+<td>Optimizing data access helps</td>
+</tr>
+<tr>
+<td>Adding threads scales</td>
+<td>Adding threads stalls</td>
+</tr>
+</tbody>
+</table></div>
+<p>Many programs <em>feel</em> CPU-heavy, but in reality they spend most of their time waiting on memory.</p>
+<hr />
+<h2>3. Why CPUs Sit Idle</h2>
+<p>The CPU cannot compute what it doesn’t have.</p>
+<p>When a cache miss occurs:</p>
+<ol>
+<li>The CPU issues a load instruction  </li>
+<li>The cache lookup fails  </li>
+<li>The request goes to a lower cache or DRAM  </li>
+<li>The CPU waits  </li>
+</ol>
+<p>Even with:</p>
+<ul>
+<li>Out-of-order execution  </li>
+<li>Speculative execution  </li>
+<li>Deep pipelines  </li>
+</ul>
+<p>There’s only so much independent work available before everything blocks.</p>
+<p>This is why profilers often show:</p>
+<ul>
+<li>Low IPC (instructions per cycle)  </li>
+<li>High cache miss rates  </li>
+<li>A large number of stalled cycles  </li>
+</ul>
+<p>The CPU isn’t slow.<br />
+It’s waiting.</p>
+<hr />
+<h2>4. Why “Just Add Threads” Often Fails</h2>
+<p>Threads don’t reduce memory latency.<br />
+They compete for the same memory subsystem.</p>
+<p>What typically happens:</p>
+<ul>
+<li>More threads → more cache contention  </li>
+<li>Shared L3 cache gets thrashed  </li>
+<li>DRAM bandwidth saturates  </li>
+</ul>
+<p>The result?</p>
+<p>More threads, same runtime — or worse.</p>
+<p>This is why some programs stop scaling after 2–4 cores, even on machines with 16 cores.</p>
+<hr />
+<h2>5. Cache Misses Dominate Runtime</h2>
+<p>Consider this simple example:</p>
+<pre><code class="language-c">
+for (int i = 0; i &lt; N; i++) {
+    sum += array[random_index[i]];
+}
+</code></pre>
+<p>Each iteration:</p>
+<ul>
+<li>Likely a cache miss.</li>
+<li>Fetch from DRAM.</li>
+<li>300 cycles stall.</li>
+</ul>
+<p>Now compare with:</p>
+<pre><code class="language-c">for (int i = 0; i &lt; N; i++) {
+    sum += array[i];
+}
+</code></pre>
+<p>Same number of instructions.<br />
+Orders of magnitude faster.</p>
+<p>So what changed?</p>
+<p>Not the CPU.<br />
+Not the algorithm.</p>
+<p>The difference is <strong>how the data is accessed</strong>.</p>
+<p>This version benefits from:</p>
+<ul>
+<li><strong>Spatial locality</strong> — nearby memory locations are used together  </li>
+<li><strong>Hardware prefetching</strong> — the CPU correctly predicts what data comes next  </li>
+<li><strong>Cache line reuse</strong> — fetched data is reused instead of discarded  </li>
+</ul>
+<p>Good data access lets the CPU stay busy.<br />
+Bad data access forces it to wait.</p>
+<hr />
+<h2>6. The Memory Wall</h2>
+<p>CPU speed has improved dramatically over the last few decades.</p>
+<p>Memory speed hasn’t.</p>
+<div class="scroll"><table>
+<thead>
+<tr>
+<th>Year</th>
+<th>CPU speed</th>
+<th>Memory latency</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>2000</td>
+<td>Fast</td>
+<td>Slow</td>
+</tr>
+<tr>
+<td>2010</td>
+<td>Faster</td>
+<td>Still slow</td>
+</tr>
+<tr>
+<td>2025</td>
+<td>Much faster</td>
+<td>Still slow</td>
+</tr>
+</tbody>
+</table></div>
+<p>This widening gap is known as the <strong>Memory Wall</strong>.</p>
+<p>The implication is simple but uncomfortable:</p>
+<p>Modern software performance is often less about how fast you compute<br />
+and more about <strong>how well you avoid touching memory</strong>.</p>
+<hr />
+<h2>7. A Practical Optimization Mindset</h2>
+<p>When your code is slow, resist the urge to immediately tweak instructions.</p>
+<p>Instead, ask better questions:</p>
+<ul>
+<li>What data am I touching?</li>
+<li>Is the data contiguous?</li>
+<li>Does it fit in cache?</li>
+<li>Am I reusing cache lines?</li>
+<li>Am I limited by memory latency or memory bandwidth?</li>
+</ul>
+<p>Useful tools when answering these questions:</p>
+<ul>
+<li><code>perf</code> (cache misses, stalled cycles)</li>
+<li>VTune</li>
+<li>Cachegrind</li>
+<li>Hardware performance counters</li>
+</ul>
+<p>These tools don’t just tell you <em>that</em> your code is slow —<br />
+they tell you <strong>what the CPU is waiting for</strong>.</p>
+<hr />
+<h2>8. Key Takeaways</h2>
+<ul>
+<li>Many real-world programs are memory-bound, not CPU-bound</li>
+<li>Cache misses can cost hundreds of cycles</li>
+<li>Threads don’t fix memory latency</li>
+<li>Data layout matters as much as algorithms</li>
+<li>Performance = computation <strong>plus</strong> data movement</li>
+</ul>
+<p>If you optimize instructions but ignore memory,<br />
+you’re almost certainly tuning the wrong bottleneck.</p>
+</main></body></html>
